@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Live Camera → Roblox</title>
+<style>
+:root{color-scheme:dark;--bg:#0d111b;--panel:#171f2d;--line:#2d3b50;--text:#eef4ff;--muted:#a8b6cc;--accent:#86a9ff;--good:#55d69e;--bad:#ff8585}
+*{box-sizing:border-box}body{margin:0;padding:24px 16px 48px;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}main{max-width:920px;margin:auto}h1{font-size:clamp(26px,4vw,38px);margin:0 0 5px}p{color:var(--muted)}.panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:18px;margin:16px 0}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}label{display:block;font-weight:650;margin:10px 0 5px}input,select,button{font:inherit}input,select{width:100%;padding:11px;background:#0d1420;border:1px solid var(--line);border-radius:9px;color:var(--text)}button{border:0;border-radius:9px;padding:11px 16px;margin:10px 8px 0 0;background:var(--accent);color:#07101f;font-weight:750;cursor:pointer}button:disabled{opacity:.45;cursor:not-allowed}video,canvas{width:100%;max-height:390px;object-fit:contain;background:#05080e;border:1px solid var(--line);border-radius:10px;margin-top:12px}#status{padding:10px 12px;border-radius:9px;background:#0d1420;margin-top:12px;white-space:pre-wrap}.good{color:var(--good)}.bad{color:var(--bad)}.muted{font-size:13px;color:var(--muted)}code{overflow-wrap:anywhere}
+</style></head>
+<body><main>
+<h1>📷 Live Camera → Roblox</h1><p>Send a live camera feed to a Roblox pixel screen through a small HTTPS relay. Start with a webcam or phone browser camera.</p>
+<section class="panel"><h2>1. Connect a camera</h2>
+<div class="grid"><div><label for="camera">Camera device</label><select id="camera"><option value="">Default camera</option></select></div><div><label for="token">Private stream token</label><input id="token" type="password" autocomplete="off" placeholder="Same secret configured on the relay and Roblox"></div></div>
+<label for="fps">Send rate</label><select id="fps"><option value="1">1 frame/second (lowest traffic)</option><option value="2" selected>2 frames/second</option><option value="3">3 frames/second</option><option value="4">4 frames/second</option></select>
+<div><video id="preview" autoplay muted playsinline></video><canvas id="frame" width="64" height="36" hidden></canvas></div>
+<button id="start">Start camera & stream</button><button id="stop" disabled>Stop stream</button>
+<div id="status">Not connected. Choose a camera and enter your private token.</div>
+<p class="muted">The browser asks for camera permission. The preview and frame conversion happen on this device. Frames are reduced to 64×36 RGB before sending.</p>
+</section>
+<section class="panel"><h2>2. What this first prototype supports</h2><ul><li>Built-in webcam, USB webcam, iPhone/Android camera when opened in a browser over HTTPS.</li><li>Camera devices exposed to the browser, including some capture cards and virtual cameras.</li><li>Security cameras only if they expose a browser-compatible camera source or are bridged through compatible software. Most RTSP-only cameras need a separate bridge.</li></ul><p class="muted">This prototype sends video only. It does not capture audio.</p></section>
+</main>
+<script>
+const $=id=>document.getElementById(id);const video=$('preview'),canvas=$('frame'),ctx=canvas.getContext('2d',{willReadFrequently:true});let stream=null,timer=null,sending=false,seq=0;
+function status(message,kind=''){ $('status').textContent=message;$('status').className=kind; }
+async function listCameras(){try{const devices=await navigator.mediaDevices.enumerateDevices();const cams=devices.filter(d=>d.kind==='videoinput');$('camera').innerHTML='<option value="">Default camera</option>'+cams.map((d,i)=>`<option value="${d.deviceId}">${d.label||`Camera ${i+1}`}</option>`).join('');}catch(e){status('Could not list cameras: '+e.message,'bad');}}
+async function sendFrame(){if(!stream||sending||video.readyState<2)return;sending=true;try{ctx.drawImage(video,0,0,64,36);const pixels=ctx.getImageData(0,0,64,36).data;let binary='';const chunk=8192;const bytes=new Uint8Array(64*36*3);for(let p=0,j=0;p<pixels.length;p+=4){bytes[j++]=pixels[p];bytes[j++]=pixels[p+1];bytes[j++]=pixels[p+2];}for(let i=0;i<bytes.length;i+=chunk)binary+=String.fromCharCode(...bytes.subarray(i,i+chunk));const data=btoa(binary);const token=$('token').value.trim();const response=await fetch('/frame?token='+encodeURIComponent(token),{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({width:64,height:36,data})});if(!response.ok)throw new Error('Relay returned HTTP '+response.status);const result=await response.json();seq=result.seq;status(`LIVE · sent frame ${seq} · 64×36 RGB · ${$('fps').value} FPS`,'good');}catch(e){status('Stream send failed: '+e.message,'bad');}finally{sending=false;}}
+$('start').onclick=async()=>{try{if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia)throw new Error('Camera access requires HTTPS or localhost in a supported browser.');if(!$('token').value.trim())throw new Error('Enter the private stream token first.');stream=await navigator.mediaDevices.getUserMedia({audio:false,video:$('camera').value?{deviceId:{exact:$('camera').value},width:{ideal:640},height:{ideal:360}}:{width:{ideal:640},height:{ideal:360}}});video.srcObject=stream;await video.play();await listCameras();$('start').disabled=true;$('stop').disabled=false;status('Camera ready. Sending frames…','good');await sendFrame();timer=setInterval(sendFrame,1000/Number($('fps').value));}catch(e){status('Could not start camera: '+e.message,'bad');if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}}};
+$('stop').onclick=()=>{if(timer)clearInterval(timer);timer=null;if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;video.srcObject=null;$('start').disabled=false;$('stop').disabled=true;status('Stream stopped.');};
+if(navigator.mediaDevices?.enumerateDevices)listCameras();
+</script></body></html>

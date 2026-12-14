@@ -1,0 +1,8 @@
+{
+  "name": "live-camera-roblox-relay",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Camera-to-Roblox live pixel video relay prototype",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" }
+}
