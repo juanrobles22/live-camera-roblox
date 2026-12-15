@@ -80,6 +80,7 @@ function bytesToBase64(bytes) {
   return btoa(binary);
 }
 const FPS = 30, BUNDLE = 6, FRAME_BYTES = WIDTH * HEIGHT;
+const BAYER = [0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5];
 let bundle = new Uint8Array(BUNDLE * FRAME_BYTES), bundleCount = 0, uploading = false, nextAt = 0;
 
 function captureFrame() {
@@ -92,9 +93,15 @@ function captureFrame() {
   ctx.imageSmoothingQuality = 'high';
   ctx.drawImage(video, Math.floor((WIDTH - dw) / 2), Math.floor((HEIGHT - dh) / 2), dw, dh);
   const rgba = ctx.getImageData(0, 0, WIDTH, HEIGHT).data;
-  // RGB332: 3 bits red, 3 bits green, 2 bits blue = 1 byte per pixel
-  for (let s = 0, d = bundleCount * FRAME_BYTES; s < rgba.length; s += 4)
-    bundle[d++] = (rgba[s] & 0xE0) | ((rgba[s+1] & 0xE0) >> 3) | (rgba[s+2] >> 6);
+  // RGB332 (1 byte per pixel) with 4x4 ordered dithering to hide banding
+  for (let s = 0, d = bundleCount * FRAME_BYTES, x = 0, y = 0; s < rgba.length; s += 4) {
+    const t = BAYER[((y & 3) << 2) | (x & 3)] - 7.5;
+    const r = Math.min(255, Math.max(0, rgba[s] + t * 2));
+    const g = Math.min(255, Math.max(0, rgba[s+1] + t * 2));
+    const b = Math.min(255, Math.max(0, rgba[s+2] + t * 4));
+    bundle[d++] = (r & 0xE0) | ((g & 0xE0) >> 3) | (b >> 6);
+    if (++x === WIDTH) { x = 0; y++; }
+  }
   if (++bundleCount === BUNDLE) {
     const full = bundle;
     bundle = new Uint8Array(BUNDLE * FRAME_BYTES);
