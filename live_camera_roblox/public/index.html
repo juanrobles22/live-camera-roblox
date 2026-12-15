@@ -21,7 +21,7 @@ video{width:100%;max-height:420px;object-fit:contain;background:#05080e;border:1
 </head>
 <body><main>
 <h1>📷 Smooth Live Camera & Screen → Roblox</h1>
-<p>Optimized 640 × 360 RGB stream. The default target is 8 FPS; use 10 FPS if your connection handles it.</p>
+<p>320 × 180 stream at 30 FPS, sent as bundles of 6 frames to stay inside Roblox's HTTP limits.</p>
 <section class="panel">
 <h2>1. Choose what to stream</h2>
 <div class="grid">
@@ -30,21 +30,13 @@ video{width:100%;max-height:420px;object-fit:contain;background:#05080e;border:1
   <div><label for="token">Private stream token</label><input id="token" type="password" autocomplete="off" placeholder="Same secret configured on Render"></div>
 </div>
 <div class="grid">
-  <div><label for="fps">Send rate</label>
-    <select id="fps">
-      <option value="2">2 FPS (more reliable)</option>
-      <option value="5">5 FPS</option>
-      <option value="8" selected>8 FPS (recommended)</option>
-      <option value="10">10 FPS (highest traffic)</option>
-    </select>
-  </div>
-  <div><label>Output resolution</label><input value="640 × 360 (16:9)" disabled></div>
+  <div><label>Output</label><input value="320 × 180 · 30 FPS · 8-bit color" disabled></div>
 </div>
 <video id="preview" autoplay muted playsinline></video>
-<canvas id="frame" width="640" height="360" hidden></canvas>
+<canvas id="frame" width="320" height="180" hidden></canvas>
 <button id="start">Start streaming</button><button id="stop" disabled>Stop stream</button>
 <div id="status">Not connected. Choose a camera and enter your private token.</div>
-<p class="muted">This sends smaller frames than the previous 1024 × 576 version to improve smoothness. The Roblox receiver only downloads a frame when a new one exists.</p>
+<p class="muted">Frames use 8-bit color and upload 5 times per second (6 frames each). Keep this tab visible while streaming, or the browser may slow the capture.</p>
 </section>
 <section class="panel">
 <h2>2. Compatibility</h2>
@@ -62,7 +54,7 @@ const $ = id => document.getElementById(id);
 const video = $('preview');
 const canvas = $('frame');
 const ctx = canvas.getContext('2d', {willReadFrequently:true});
-const WIDTH = 640, HEIGHT = 360;
+const WIDTH = 320, HEIGHT = 180;
 let stream = null, stopped = true, sending = false, seq = 0, nextTimer = null, currentSource = 'camera';
 
 function status(message, kind='') {
@@ -87,51 +79,59 @@ function bytesToBase64(bytes) {
   }
   return btoa(binary);
 }
-async function sendFrame() {
-  if (!stream || sending || stopped || video.readyState < 2) return;
-  sending = true;
+const FPS = 30, BUNDLE = 6, FRAME_BYTES = WIDTH * HEIGHT;
+let bundle = new Uint8Array(BUNDLE * FRAME_BYTES), bundleCount = 0, uploading = false, nextAt = 0;
+
+function captureFrame() {
+  if (!stream || stopped || video.readyState < 2) return;
+  const vw = video.videoWidth || WIDTH, vh = video.videoHeight || HEIGHT;
+  const scale = Math.min(WIDTH / vw, HEIGHT / vh);
+  const dw = Math.round(vw * scale), dh = Math.round(vh * scale);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, WIDTH, HEIGHT);
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(video, Math.floor((WIDTH - dw) / 2), Math.floor((HEIGHT - dh) / 2), dw, dh);
+  const rgba = ctx.getImageData(0, 0, WIDTH, HEIGHT).data;
+  // RGB332: 3 bits red, 3 bits green, 2 bits blue = 1 byte per pixel
+  for (let s = 0, d = bundleCount * FRAME_BYTES; s < rgba.length; s += 4)
+    bundle[d++] = (rgba[s] & 0xE0) | ((rgba[s+1] & 0xE0) >> 3) | (rgba[s+2] >> 6);
+  if (++bundleCount === BUNDLE) {
+    const full = bundle;
+    bundle = new Uint8Array(BUNDLE * FRAME_BYTES);
+    bundleCount = 0;
+    upload(full);
+  }
+}
+async function upload(bytes) {
+  if (uploading) return; // previous upload still running: drop this bundle instead of falling behind
+  uploading = true;
   try {
-    const vw = video.videoWidth || WIDTH, vh = video.videoHeight || HEIGHT;
-    const scale = Math.min(WIDTH / vw, HEIGHT / vh);
-    const dw = Math.round(vw * scale), dh = Math.round(vh * scale);
-    ctx.fillStyle = '#000';
-    ctx.fillRect(0, 0, WIDTH, HEIGHT);
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(video, Math.floor((WIDTH - dw) / 2), Math.floor((HEIGHT - dh) / 2), dw, dh);
-    const rgba = ctx.getImageData(0, 0, WIDTH, HEIGHT).data;
-    const rgb = new Uint8Array(WIDTH * HEIGHT * 3);
-    for (let src=0, dst=0; src<rgba.length; src+=4) {
-      rgb[dst++] = rgba[src];
-      rgb[dst++] = rgba[src+1];
-      rgb[dst++] = rgba[src+2];
-    }
-    const data = bytesToBase64(rgb);
     const token = $('token').value.trim();
     const response = await fetch('/frame?token=' + encodeURIComponent(token), {
       method:'POST',
       headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({width:WIDTH, height:HEIGHT, data})
+      body:JSON.stringify({width:WIDTH, height:HEIGHT, frames:BUNDLE, data:bytesToBase64(bytes)})
     });
     if (!response.ok) throw new Error(`Relay HTTP ${response.status}: ${await response.text()}`);
-    const result = await response.json();
-    seq = result.seq;
+    seq = (await response.json()).seq;
     if (stopped) return;
     const settings = stream?.getVideoTracks()[0]?.getSettings?.() || {};
-    status(`LIVE · frame ${seq}\nOutput: ${WIDTH} × ${HEIGHT} RGB\n${currentSource === 'screen' ? 'Screen' : 'Camera'} source: ${settings.width || '?'} × ${settings.height || '?'}\nTarget: ${$('fps').value} FPS\nRaw frame: ${(rgb.byteLength/1024).toFixed(0)} KB`, 'good');
+    status(`LIVE · bundle ${seq} (${BUNDLE} frames)\nOutput: ${WIDTH} × ${HEIGHT} @ ${FPS} FPS\n${currentSource === 'screen' ? 'Screen' : 'Camera'} source: ${settings.width || '?'} × ${settings.height || '?'}\nUpload: ${(bytes.byteLength/1024).toFixed(0)} KB raw per bundle`, 'good');
   } catch(e) {
-    status('Stream send failed: ' + e.message, 'bad');
+    if (!stopped) status('Stream send failed: ' + e.message, 'bad');
   } finally {
-    sending = false;
+    uploading = false;
   }
 }
-function scheduleNext() {
+function tick() {
   if (stopped) return;
-  const delay = 1000 / Number($('fps').value);
-  nextTimer = setTimeout(async () => {
-    await sendFrame();
-    scheduleNext();
-  }, delay);
+  captureFrame();
+  const now = performance.now();
+  nextAt += 1000 / FPS;
+  if (nextAt < now - 100) nextAt = now; // fell behind: resync instead of bursting
+  nextTimer = setTimeout(tick, Math.max(0, nextAt - now));
 }
+function startCapture() { bundleCount = 0; nextAt = performance.now(); tick(); }
 $('start').onclick = async () => {
   try {
     const wantsScreen = $('source').value === 'screen';
@@ -164,8 +164,7 @@ $('start').onclick = async () => {
     $('stop').disabled = false;
     $('source').disabled = true;
     status(wantsScreen ? 'Screen capture ready. Starting stream…' : 'Camera ready. Starting optimized stream…', 'good');
-    await sendFrame();
-    scheduleNext();
+    startCapture();
   } catch(e) {
     status(`Could not start ${currentSource === 'screen' ? 'screen share' : 'camera'}: ` + (e.name === 'NotAllowedError' ? 'permission was denied or the picker was cancelled.' : e.message), 'bad');
     if (stream) stream.getTracks().forEach(t => t.stop());
