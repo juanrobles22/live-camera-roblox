@@ -6,22 +6,18 @@ const PORT = Number(process.env.PORT || 3000);
 const STREAM_TOKEN = process.env.STREAM_TOKEN;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-const WIDTH = 320;
-const HEIGHT = 180;
-const FRAMES = 6;                                   // frames per bundle
-const BUNDLE_BYTES = WIDTH * HEIGHT * FRAMES;       // 1 byte per pixel (RGB332)
-const BASE64_LENGTH = Math.ceil(BUNDLE_BYTES / 3) * 4;
+const WIDTH = 640;
+const HEIGHT = 360;
+const RGB_BYTES = WIDTH * HEIGHT * 3;
+const BASE64_LENGTH = Math.ceil(RGB_BYTES / 3) * 4;
 const MAX_BODY_BYTES = 1_500_000;
-const MAX_QUEUE = 10;                               // bundles kept for Roblox to catch up
 
 if (!STREAM_TOKEN || STREAM_TOKEN.length < 16) {
   console.error('Set STREAM_TOKEN to a random secret of at least 16 characters.');
   process.exit(1);
 }
 
-const queue = [];
-let seq = 0;
-let updatedAt = 0;
+let latest = { seq: 0, width: WIDTH, height: HEIGHT, data: '', updatedAt: 0 };
 
 function send(res, status, value) {
   const body = typeof value === 'string' ? value : JSON.stringify(value);
@@ -52,19 +48,17 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/health') {
-    return send(res, 200, {ok:true, hasFrame:seq > 0, seq, width:WIDTH, height:HEIGHT, frames:FRAMES, updatedAt});
+    return send(res, 200, {ok:true, hasFrame:latest.seq > 0, seq:latest.seq, width:WIDTH, height:HEIGHT, updatedAt:latest.updatedAt});
   }
 
   if (req.method === 'GET' && url.pathname === '/frame') {
     if (!authorized(url)) return send(res, 401, {error:'Unauthorized'});
-    let since = Number(url.searchParams.get('since') || 0);
-    if (!Number.isFinite(since) || since > seq) since = 0; // relay restarted: start over
-    const next = queue.find(bundle => bundle.seq > since); // oldest bundle the caller hasn't seen
-    if (!next) {
+    const since = Number(url.searchParams.get('since') || 0);
+    if (latest.seq > 0 && Number.isFinite(since) && since >= latest.seq) {
       res.writeHead(204, {'Cache-Control':'no-store', 'Access-Control-Allow-Origin':'*'});
       return res.end();
     }
-    return send(res, 200, next);
+    return send(res, 200, latest);
   }
 
   if (req.method === 'POST' && url.pathname === '/frame') {
@@ -81,19 +75,15 @@ const server = http.createServer((req, res) => {
       if (tooLarge) return send(res, 413, {error:'Frame request is too large.'});
       try {
         const packet = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        const {width, height, frames, data} = packet;
-        if (width !== WIDTH || height !== HEIGHT || frames !== FRAMES || typeof data !== 'string' ||
+        const {width, height, data} = packet;
+        if (width !== WIDTH || height !== HEIGHT || typeof data !== 'string' ||
             data.length !== BASE64_LENGTH || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-          return send(res, 400, {error:`Expected a bundle of ${FRAMES} ${WIDTH}x${HEIGHT} RGB332 frames encoded as Base64.`});
+          return send(res, 400, {error:`Expected a ${WIDTH}x${HEIGHT} RGB frame encoded as Base64.`});
         }
-        if (Buffer.from(data, 'base64').length !== BUNDLE_BYTES) {
-          return send(res, 400, {error:'Incorrect byte count.'});
-        }
-        seq += 1;
-        updatedAt = Date.now();
-        queue.push({seq, width, height, frames, data, updatedAt});
-        while (queue.length > MAX_QUEUE) queue.shift();
-        return send(res, 200, {ok:true, seq});
+        const bytes = Buffer.from(data, 'base64');
+        if (bytes.length !== RGB_BYTES) return send(res, 400, {error:'Incorrect RGB byte count.'});
+        latest = {seq:latest.seq + 1, width, height, data, updatedAt:Date.now()};
+        return send(res, 200, {ok:true, seq:latest.seq});
       } catch (_error) {
         return send(res, 400, {error:'Invalid JSON.'});
       }
@@ -116,4 +106,4 @@ const server = http.createServer((req, res) => {
   send(res, 404, {error:'Not found'});
 });
 
-server.listen(PORT, '0.0.0.0', () => console.log(`30 FPS live relay listening on port ${PORT}`));
+server.listen(PORT, '0.0.0.0', () => console.log(`Smooth live camera relay listening on port ${PORT}`));
