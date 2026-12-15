@@ -1,21 +1,36 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+
 const PORT = Number(process.env.PORT || 3000);
 const STREAM_TOKEN = process.env.STREAM_TOKEN;
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const WIDTH = 1024;
+const HEIGHT = 576;
+const RGB_BYTES = WIDTH * HEIGHT * 3;
+const BASE64_LENGTH = Math.ceil(RGB_BYTES / 3) * 4;
+const MAX_BODY_BYTES = 3_000_000;
 
 if (!STREAM_TOKEN || STREAM_TOKEN.length < 16) {
   console.error('Set STREAM_TOKEN to a random secret of at least 16 characters.');
   process.exit(1);
 }
 
-let latest = { seq: 0, width: 64, height: 36, data: '', updatedAt: 0 };
+let latest = { seq: 0, width: WIDTH, height: HEIGHT, data: '', updatedAt: 0 };
+
 function send(res, status, value) {
   const body = typeof value === 'string' ? value : JSON.stringify(value);
-  res.writeHead(status, { 'Content-Type': typeof value === 'string' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.writeHead(status, {
+    'Content-Type': typeof value === 'string'
+      ? 'text/plain; charset=utf-8'
+      : 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Access-Control-Allow-Origin': '*'
+  });
   res.end(body);
 }
+
 function authorized(url) {
   const supplied = url.searchParams.get('token') || '';
   return supplied.length === STREAM_TOKEN.length && supplied === STREAM_TOKEN;
@@ -23,39 +38,85 @@ function authorized(url) {
 
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-  if (req.method === 'GET' && url.pathname === '/health') return send(res, 200, { ok: true, hasFrame: latest.seq > 0, seq: latest.seq });
+
+  if (req.method === 'OPTIONS') {
+    res.writeHead(204, {
+      'Access-Control-Allow-Origin': '*',
+      'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+      'Access-Control-Allow-Headers': 'Content-Type'
+    });
+    return res.end();
+  }
+
+  if (req.method === 'GET' && url.pathname === '/health') {
+    return send(res, 200, {
+      ok: true, hasFrame: latest.seq > 0, seq: latest.seq,
+      width: WIDTH, height: HEIGHT, updatedAt: latest.updatedAt
+    });
+  }
+
   if (req.method === 'GET' && url.pathname === '/frame') {
     if (!authorized(url)) return send(res, 401, { error: 'Unauthorized' });
     return send(res, 200, latest);
   }
+
   if (req.method === 'POST' && url.pathname === '/frame') {
     if (!authorized(url)) return send(res, 401, { error: 'Unauthorized' });
-    let body = '';
+
+    const chunks = [];
+    let received = 0;
     let tooLarge = false;
+
     req.on('data', chunk => {
-      body += chunk;
-      if (body.length > 40000) { tooLarge = true; req.destroy(); }
+      received += chunk.length;
+      if (received > MAX_BODY_BYTES) {
+        tooLarge = true;
+        chunks.length = 0;
+        return;
+      }
+      if (!tooLarge) chunks.push(chunk);
     });
+
     req.on('end', () => {
-      if (tooLarge) return;
+      if (tooLarge) return send(res, 413, { error: 'Frame request is too large.' });
+
       try {
-        const packet = JSON.parse(body);
+        const packet = JSON.parse(Buffer.concat(chunks).toString('utf8'));
         const { width, height, data } = packet;
-        if (width !== 64 || height !== 36 || typeof data !== 'string' || data.length > 20000 || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-          return send(res, 400, { error: 'Expected a 64x36 RGB frame encoded as Base64.' });
+
+        if (width !== WIDTH || height !== HEIGHT ||
+            typeof data !== 'string' || data.length !== BASE64_LENGTH ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+          return send(res, 400, {
+            error: `Expected a ${WIDTH}x${HEIGHT} RGB frame encoded as Base64.`
+          });
         }
+
         const bytes = Buffer.from(data, 'base64');
-        if (bytes.length !== width * height * 3) return send(res, 400, { error: 'Incorrect RGB byte count.' });
-        latest = { seq: latest.seq + 1, width, height, data, updatedAt: Date.now() };
+        if (bytes.length !== RGB_BYTES) {
+          return send(res, 400, { error: 'Incorrect RGB byte count.' });
+        }
+
+        latest = {
+          seq: latest.seq + 1,
+          width,
+          height,
+          data,
+          updatedAt: Date.now()
+        };
         return send(res, 200, { ok: true, seq: latest.seq });
-      } catch (_error) { return send(res, 400, { error: 'Invalid JSON.' }); }
+      } catch (_error) {
+        return send(res, 400, { error: 'Invalid JSON.' });
+      }
     });
     return;
   }
+
   if (req.method === 'GET') {
     const requested = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
     const file = path.resolve(PUBLIC_DIR, requested);
     if (!file.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, 'Forbidden');
+
     fs.readFile(file, (error, contents) => {
       if (error) return send(res, 404, 'Not found');
       const type = file.endsWith('.html') ? 'text/html; charset=utf-8' : 'application/octet-stream';
@@ -64,6 +125,10 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+
   send(res, 404, { error: 'Not found' });
 });
-server.listen(PORT, '0.0.0.0', () => console.log(`Live camera relay listening on port ${PORT}`));
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`High-quality live camera relay listening on port ${PORT}`);
+});
