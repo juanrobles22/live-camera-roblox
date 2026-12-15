@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Smooth Live Camera → Roblox</title>
+<title>Smooth Live Camera & Screen → Roblox</title>
 <style>
 :root{color-scheme:dark;--bg:#0d111b;--panel:#171f2d;--line:#2d3b50;--text:#eef4ff;--muted:#a8b6cc;--accent:#86a9ff;--good:#55d69e;--bad:#ff8585}
 *{box-sizing:border-box}body{margin:0;padding:24px 16px 48px;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
@@ -20,12 +20,13 @@ video{width:100%;max-height:420px;object-fit:contain;background:#05080e;border:1
 </style>
 </head>
 <body><main>
-<h1>📷 Smooth Live Camera → Roblox</h1>
+<h1>📷 Smooth Live Camera & Screen → Roblox</h1>
 <p>Optimized 640 × 360 RGB stream. The default target is 8 FPS; use 10 FPS if your connection handles it.</p>
 <section class="panel">
-<h2>1. Connect a camera</h2>
+<h2>1. Choose what to stream</h2>
 <div class="grid">
-  <div><label for="camera">Camera device</label><select id="camera"><option value="">Default camera</option></select></div>
+  <div><label for="source">Source</label><select id="source"><option value="camera" selected>📷 Camera</option><option value="screen">🖥️ Screen share</option></select></div>
+  <div id="cameraField"><label for="camera">Camera device</label><select id="camera"><option value="">Default camera</option></select></div>
   <div><label for="token">Private stream token</label><input id="token" type="password" autocomplete="off" placeholder="Same secret configured on Render"></div>
 </div>
 <div class="grid">
@@ -41,14 +42,15 @@ video{width:100%;max-height:420px;object-fit:contain;background:#05080e;border:1
 </div>
 <video id="preview" autoplay muted playsinline></video>
 <canvas id="frame" width="640" height="360" hidden></canvas>
-<button id="start">Start camera & stream</button><button id="stop" disabled>Stop stream</button>
+<button id="start">Start streaming</button><button id="stop" disabled>Stop stream</button>
 <div id="status">Not connected. Choose a camera and enter your private token.</div>
 <p class="muted">This sends smaller frames than the previous 1024 × 576 version to improve smoothness. The Roblox receiver only downloads a frame when a new one exists.</p>
 </section>
 <section class="panel">
-<h2>2. Camera compatibility</h2>
+<h2>2. Compatibility</h2>
 <ul>
 <li>Built-in webcam, USB webcam, iPhone/Android browser camera over HTTPS.</li>
+<li>Screen share: a whole screen, a single window, or a browser tab. Works in desktop Chrome, Edge, Firefox and Safari; phone browsers don't support it.</li>
 <li>Capture cards and virtual cameras that appear as browser camera devices.</li>
 <li>RTSP-only security cameras need a separate browser-compatible bridge.</li>
 </ul>
@@ -61,7 +63,7 @@ const video = $('preview');
 const canvas = $('frame');
 const ctx = canvas.getContext('2d', {willReadFrequently:true});
 const WIDTH = 640, HEIGHT = 360;
-let stream = null, stopped = true, sending = false, seq = 0, nextTimer = null;
+let stream = null, stopped = true, sending = false, seq = 0, nextTimer = null, currentSource = 'camera';
 
 function status(message, kind='') {
   $('status').textContent = message;
@@ -89,7 +91,13 @@ async function sendFrame() {
   if (!stream || sending || stopped || video.readyState < 2) return;
   sending = true;
   try {
-    ctx.drawImage(video, 0, 0, WIDTH, HEIGHT);
+    const vw = video.videoWidth || WIDTH, vh = video.videoHeight || HEIGHT;
+    const scale = Math.min(WIDTH / vw, HEIGHT / vh);
+    const dw = Math.round(vw * scale), dh = Math.round(vh * scale);
+    ctx.fillStyle = '#000';
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(video, Math.floor((WIDTH - dw) / 2), Math.floor((HEIGHT - dh) / 2), dw, dh);
     const rgba = ctx.getImageData(0, 0, WIDTH, HEIGHT).data;
     const rgb = new Uint8Array(WIDTH * HEIGHT * 3);
     for (let src=0, dst=0; src<rgba.length; src+=4) {
@@ -107,8 +115,9 @@ async function sendFrame() {
     if (!response.ok) throw new Error(`Relay HTTP ${response.status}: ${await response.text()}`);
     const result = await response.json();
     seq = result.seq;
-    const settings = stream.getVideoTracks()[0]?.getSettings?.() || {};
-    status(`LIVE · frame ${seq}\nOutput: ${WIDTH} × ${HEIGHT} RGB\nCamera source: ${settings.width || '?'} × ${settings.height || '?'}\nTarget: ${$('fps').value} FPS\nRaw frame: ${(rgb.byteLength/1024).toFixed(0)} KB`, 'good');
+    if (stopped) return;
+    const settings = stream?.getVideoTracks()[0]?.getSettings?.() || {};
+    status(`LIVE · frame ${seq}\nOutput: ${WIDTH} × ${HEIGHT} RGB\n${currentSource === 'screen' ? 'Screen' : 'Camera'} source: ${settings.width || '?'} × ${settings.height || '?'}\nTarget: ${$('fps').value} FPS\nRaw frame: ${(rgb.byteLength/1024).toFixed(0)} KB`, 'good');
   } catch(e) {
     status('Stream send failed: ' + e.message, 'bad');
   } finally {
@@ -125,31 +134,48 @@ function scheduleNext() {
 }
 $('start').onclick = async () => {
   try {
-    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia)
-      throw new Error('Camera access requires HTTPS or localhost in a supported browser.');
+    const wantsScreen = $('source').value === 'screen';
+    currentSource = wantsScreen ? 'screen' : 'camera';
+    if (!window.isSecureContext || !navigator.mediaDevices)
+      throw new Error('Capture requires HTTPS or localhost in a supported browser.');
+    if (wantsScreen && !navigator.mediaDevices.getDisplayMedia)
+      throw new Error('Screen sharing is not supported in this browser. Try desktop Chrome, Edge, Firefox or Safari.');
+    if (!wantsScreen && !navigator.mediaDevices.getUserMedia)
+      throw new Error('Camera access is not supported in this browser.');
     if (!$('token').value.trim()) throw new Error('Enter the private stream token first.');
     stopped = false;
-    const constraints = $('camera').value
-      ? {deviceId:{exact:$('camera').value}, width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}}
-      : {width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}};
-    stream = await navigator.mediaDevices.getUserMedia({audio:false, video:constraints});
+    if (wantsScreen) {
+      stream = await navigator.mediaDevices.getDisplayMedia({
+        audio:false,
+        video:{width:{ideal:1920}, height:{ideal:1080}, frameRate:{ideal:30}, cursor:'always'}
+      });
+      stream.getVideoTracks()[0].addEventListener('ended',
+        () => stopStream('Screen sharing ended. Click Start streaming to share again.'));
+    } else {
+      const constraints = $('camera').value
+        ? {deviceId:{exact:$('camera').value}, width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}}
+        : {width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}};
+      stream = await navigator.mediaDevices.getUserMedia({audio:false, video:constraints});
+    }
     video.srcObject = stream;
     await video.play();
-    await listCameras();
+    if (!wantsScreen) await listCameras();
     $('start').disabled = true;
     $('stop').disabled = false;
-    status('Camera ready. Starting optimized stream…', 'good');
+    $('source').disabled = true;
+    status(wantsScreen ? 'Screen capture ready. Starting stream…' : 'Camera ready. Starting optimized stream…', 'good');
     await sendFrame();
     scheduleNext();
   } catch(e) {
-    status('Could not start camera: ' + e.message, 'bad');
+    status(`Could not start ${currentSource === 'screen' ? 'screen share' : 'camera'}: ` + (e.name === 'NotAllowedError' ? 'permission was denied or the picker was cancelled.' : e.message), 'bad');
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = null; stopped = true;
+    $('source').disabled = false;
     $('start').disabled = false;
     $('stop').disabled = true;
   }
 };
-$('stop').onclick = () => {
+function stopStream(message = 'Stream stopped.') {
   stopped = true;
   if (nextTimer) clearTimeout(nextTimer);
   nextTimer = null;
@@ -158,8 +184,11 @@ $('stop').onclick = () => {
   video.srcObject = null;
   $('start').disabled = false;
   $('stop').disabled = true;
-  status('Stream stopped.');
-};
+  $('source').disabled = false;
+  status(message);
+}
+$('stop').onclick = () => stopStream();
+$('source').onchange = () => { $('cameraField').hidden = $('source').value === 'screen'; };
 if (navigator.mediaDevices?.enumerateDevices) listCameras();
 </script>
 </body></html>
