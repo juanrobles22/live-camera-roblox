@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>High Quality Live Camera → Roblox</title>
+<title>Smooth Live Camera → Roblox</title>
 <style>
 :root{color-scheme:dark;--bg:#0d111b;--panel:#171f2d;--line:#2d3b50;--text:#eef4ff;--muted:#a8b6cc;--accent:#86a9ff;--good:#55d69e;--bad:#ff8585}
 *{box-sizing:border-box}body{margin:0;padding:24px 16px 48px;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,sans-serif}
@@ -20,8 +20,8 @@ video{width:100%;max-height:420px;object-fit:contain;background:#05080e;border:1
 </style>
 </head>
 <body><main>
-<h1>📷 High Quality Live Camera → Roblox</h1>
-<p>Streams 1024 × 576 RGB frames through your existing HTTPS Render relay. This prioritizes image detail over frame rate.</p>
+<h1>📷 Smooth Live Camera → Roblox</h1>
+<p>Optimized 640 × 360 RGB stream. The default target is 8 FPS; use 10 FPS if your connection handles it.</p>
 <section class="panel">
 <h2>1. Connect a camera</h2>
 <div class="grid">
@@ -31,28 +31,28 @@ video{width:100%;max-height:420px;object-fit:contain;background:#05080e;border:1
 <div class="grid">
   <div><label for="fps">Send rate</label>
     <select id="fps">
-      <option value="0.25">1 frame every 4 seconds (maximum detail / low traffic)</option>
-      <option value="0.5" selected>1 frame every 2 seconds</option>
-      <option value="1">1 frame/second</option>
-      <option value="2">2 frames/second (higher traffic)</option>
+      <option value="2">2 FPS (more reliable)</option>
+      <option value="5">5 FPS</option>
+      <option value="8" selected>8 FPS (recommended)</option>
+      <option value="10">10 FPS (highest traffic)</option>
     </select>
   </div>
-  <div><label>Output resolution</label><input value="1024 × 576 (16:9)" disabled></div>
+  <div><label>Output resolution</label><input value="640 × 360 (16:9)" disabled></div>
 </div>
 <video id="preview" autoplay muted playsinline></video>
-<canvas id="frame" width="1024" height="576" hidden></canvas>
+<canvas id="frame" width="640" height="360" hidden></canvas>
 <button id="start">Start camera & stream</button><button id="stop" disabled>Stop stream</button>
 <div id="status">Not connected. Choose a camera and enter your private token.</div>
-<p class="muted">The website scales the camera image to 1024 × 576 and sends full RGB color. A 4K camera source is not required; the Roblox EditableImage limit is 1024 × 1024 per image.</p>
+<p class="muted">This sends smaller frames than the previous 1024 × 576 version to improve smoothness. The Roblox receiver only downloads a frame when a new one exists.</p>
 </section>
 <section class="panel">
 <h2>2. Camera compatibility</h2>
 <ul>
 <li>Built-in webcam, USB webcam, iPhone/Android browser camera over HTTPS.</li>
 <li>Capture cards and virtual cameras that appear as browser camera devices.</li>
-<li>RTSP-only security cameras still need a separate browser-compatible bridge.</li>
+<li>RTSP-only security cameras need a separate browser-compatible bridge.</li>
 </ul>
-<p class="muted">Video only; audio is not included. Large frames use substantially more bandwidth than the old 64 × 36 stream.</p>
+<p class="muted">Video only; audio is not included. Keep this page open while streaming.</p>
 </section>
 </main>
 <script>
@@ -60,8 +60,8 @@ const $ = id => document.getElementById(id);
 const video = $('preview');
 const canvas = $('frame');
 const ctx = canvas.getContext('2d', {willReadFrequently:true});
-const WIDTH = 1024, HEIGHT = 576;
-let stream = null, timer = null, sending = false, seq = 0, stopped = true;
+const WIDTH = 640, HEIGHT = 360;
+let stream = null, stopped = true, sending = false, seq = 0, nextTimer = null;
 
 function status(message, kind='') {
   $('status').textContent = message;
@@ -79,9 +79,9 @@ async function listCameras() {
 }
 function bytesToBase64(bytes) {
   let binary = '';
-  const chunkSize = 0x8000;
-  for (let i=0; i<bytes.length; i+=chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i+chunkSize));
+  const step = 0x8000;
+  for (let i=0; i<bytes.length; i+=step) {
+    binary += String.fromCharCode(...bytes.subarray(i, i+step));
   }
   return btoa(binary);
 }
@@ -89,8 +89,6 @@ async function sendFrame() {
   if (!stream || sending || stopped || video.readyState < 2) return;
   sending = true;
   try {
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(video, 0, 0, WIDTH, HEIGHT);
     const rgba = ctx.getImageData(0, 0, WIDTH, HEIGHT).data;
     const rgb = new Uint8Array(WIDTH * HEIGHT * 3);
@@ -106,19 +104,24 @@ async function sendFrame() {
       headers:{'Content-Type':'application/json'},
       body:JSON.stringify({width:WIDTH, height:HEIGHT, data})
     });
-    if (!response.ok) {
-      const detail = await response.text();
-      throw new Error(`Relay HTTP ${response.status}: ${detail}`);
-    }
+    if (!response.ok) throw new Error(`Relay HTTP ${response.status}: ${await response.text()}`);
     const result = await response.json();
     seq = result.seq;
     const settings = stream.getVideoTracks()[0]?.getSettings?.() || {};
-    status(`LIVE · frame ${seq}\nOutput: ${WIDTH} × ${HEIGHT} RGB\nCamera source: ${settings.width || '?'} × ${settings.height || '?'}\nRate: ${$('fps').value} frame(s)/second\nPayload: ${(rgb.byteLength/1024/1024).toFixed(2)} MB raw`, 'good');
+    status(`LIVE · frame ${seq}\nOutput: ${WIDTH} × ${HEIGHT} RGB\nCamera source: ${settings.width || '?'} × ${settings.height || '?'}\nTarget: ${$('fps').value} FPS\nRaw frame: ${(rgb.byteLength/1024).toFixed(0)} KB`, 'good');
   } catch(e) {
     status('Stream send failed: ' + e.message, 'bad');
   } finally {
     sending = false;
   }
+}
+function scheduleNext() {
+  if (stopped) return;
+  const delay = 1000 / Number($('fps').value);
+  nextTimer = setTimeout(async () => {
+    await sendFrame();
+    scheduleNext();
+  }, delay);
 }
 $('start').onclick = async () => {
   try {
@@ -126,28 +129,30 @@ $('start').onclick = async () => {
       throw new Error('Camera access requires HTTPS or localhost in a supported browser.');
     if (!$('token').value.trim()) throw new Error('Enter the private stream token first.');
     stopped = false;
-    const videoConstraints = $('camera').value
-      ? {deviceId:{exact:$('camera').value}, width:{ideal:1920}, height:{ideal:1080}, frameRate:{ideal:15}}
-      : {width:{ideal:1920}, height:{ideal:1080}, frameRate:{ideal:15}};
-    stream = await navigator.mediaDevices.getUserMedia({audio:false, video:videoConstraints});
+    const constraints = $('camera').value
+      ? {deviceId:{exact:$('camera').value}, width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}}
+      : {width:{ideal:1280}, height:{ideal:720}, frameRate:{ideal:30}};
+    stream = await navigator.mediaDevices.getUserMedia({audio:false, video:constraints});
     video.srcObject = stream;
     await video.play();
     await listCameras();
     $('start').disabled = true;
     $('stop').disabled = false;
-    status('Camera ready. Sending high-resolution frames…', 'good');
+    status('Camera ready. Starting optimized stream…', 'good');
     await sendFrame();
-    timer = setInterval(sendFrame, 1000 / Number($('fps').value));
+    scheduleNext();
   } catch(e) {
     status('Could not start camera: ' + e.message, 'bad');
     if (stream) stream.getTracks().forEach(t => t.stop());
     stream = null; stopped = true;
+    $('start').disabled = false;
+    $('stop').disabled = true;
   }
 };
 $('stop').onclick = () => {
   stopped = true;
-  if (timer) clearInterval(timer);
-  timer = null;
+  if (nextTimer) clearTimeout(nextTimer);
+  nextTimer = null;
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null;
   video.srcObject = null;
