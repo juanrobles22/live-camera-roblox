@@ -6,11 +6,11 @@ const PORT = Number(process.env.PORT || 3000);
 const STREAM_TOKEN = process.env.STREAM_TOKEN;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
-const WIDTH = 1024;
-const HEIGHT = 576;
+const WIDTH = 640;
+const HEIGHT = 360;
 const RGB_BYTES = WIDTH * HEIGHT * 3;
 const BASE64_LENGTH = Math.ceil(RGB_BYTES / 3) * 4;
-const MAX_BODY_BYTES = 3_000_000;
+const MAX_BODY_BYTES = 1_500_000;
 
 if (!STREAM_TOKEN || STREAM_TOKEN.length < 16) {
   console.error('Set STREAM_TOKEN to a random secret of at least 16 characters.');
@@ -22,15 +22,14 @@ let latest = { seq: 0, width: WIDTH, height: HEIGHT, data: '', updatedAt: 0 };
 function send(res, status, value) {
   const body = typeof value === 'string' ? value : JSON.stringify(value);
   res.writeHead(status, {
-    'Content-Type': typeof value === 'string'
-      ? 'text/plain; charset=utf-8'
-      : 'application/json; charset=utf-8',
+    'Content-Type': typeof value === 'string' ? 'text/plain; charset=utf-8' : 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*'
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+    'Access-Control-Allow-Headers': 'Content-Type'
   });
   res.end(body);
 }
-
 function authorized(url) {
   const supplied = url.searchParams.get('token') || '';
   return supplied.length === STREAM_TOKEN.length && supplied === STREAM_TOKEN;
@@ -49,64 +48,44 @@ const server = http.createServer((req, res) => {
   }
 
   if (req.method === 'GET' && url.pathname === '/health') {
-    return send(res, 200, {
-      ok: true, hasFrame: latest.seq > 0, seq: latest.seq,
-      width: WIDTH, height: HEIGHT, updatedAt: latest.updatedAt
-    });
+    return send(res, 200, {ok:true, hasFrame:latest.seq > 0, seq:latest.seq, width:WIDTH, height:HEIGHT, updatedAt:latest.updatedAt});
   }
 
   if (req.method === 'GET' && url.pathname === '/frame') {
-    if (!authorized(url)) return send(res, 401, { error: 'Unauthorized' });
+    if (!authorized(url)) return send(res, 401, {error:'Unauthorized'});
+    const since = Number(url.searchParams.get('since') || 0);
+    if (latest.seq > 0 && Number.isFinite(since) && since >= latest.seq) {
+      res.writeHead(204, {'Cache-Control':'no-store', 'Access-Control-Allow-Origin':'*'});
+      return res.end();
+    }
     return send(res, 200, latest);
   }
 
   if (req.method === 'POST' && url.pathname === '/frame') {
-    if (!authorized(url)) return send(res, 401, { error: 'Unauthorized' });
-
+    if (!authorized(url)) return send(res, 401, {error:'Unauthorized'});
     const chunks = [];
     let received = 0;
     let tooLarge = false;
-
     req.on('data', chunk => {
       received += chunk.length;
-      if (received > MAX_BODY_BYTES) {
-        tooLarge = true;
-        chunks.length = 0;
-        return;
-      }
-      if (!tooLarge) chunks.push(chunk);
+      if (received > MAX_BODY_BYTES) { tooLarge = true; chunks.length = 0; }
+      else if (!tooLarge) chunks.push(chunk);
     });
-
     req.on('end', () => {
-      if (tooLarge) return send(res, 413, { error: 'Frame request is too large.' });
-
+      if (tooLarge) return send(res, 413, {error:'Frame request is too large.'});
       try {
         const packet = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        const { width, height, data } = packet;
-
-        if (width !== WIDTH || height !== HEIGHT ||
-            typeof data !== 'string' || data.length !== BASE64_LENGTH ||
-            !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
-          return send(res, 400, {
-            error: `Expected a ${WIDTH}x${HEIGHT} RGB frame encoded as Base64.`
-          });
+        const {width, height, data} = packet;
+        if (width !== WIDTH || height !== HEIGHT || typeof data !== 'string' ||
+            data.length !== BASE64_LENGTH || !/^[A-Za-z0-9+/]+={0,2}$/.test(data)) {
+          return send(res, 400, {error:`Expected a ${WIDTH}x${HEIGHT} RGB frame encoded as Base64.`});
         }
-
         const bytes = Buffer.from(data, 'base64');
-        if (bytes.length !== RGB_BYTES) {
-          return send(res, 400, { error: 'Incorrect RGB byte count.' });
-        }
-
-        latest = {
-          seq: latest.seq + 1,
-          width,
-          height,
-          data,
-          updatedAt: Date.now()
-        };
-        return send(res, 200, { ok: true, seq: latest.seq });
+        if (bytes.length !== RGB_BYTES) return send(res, 400, {error:'Incorrect RGB byte count.'});
+        latest = {seq:latest.seq + 1, width, height, data, updatedAt:Date.now()};
+        return send(res, 200, {ok:true, seq:latest.seq});
       } catch (_error) {
-        return send(res, 400, { error: 'Invalid JSON.' });
+        return send(res, 400, {error:'Invalid JSON.'});
       }
     });
     return;
@@ -116,19 +95,15 @@ const server = http.createServer((req, res) => {
     const requested = url.pathname === '/' ? 'index.html' : url.pathname.replace(/^\/+/, '');
     const file = path.resolve(PUBLIC_DIR, requested);
     if (!file.startsWith(PUBLIC_DIR + path.sep)) return send(res, 403, 'Forbidden');
-
     fs.readFile(file, (error, contents) => {
       if (error) return send(res, 404, 'Not found');
       const type = file.endsWith('.html') ? 'text/html; charset=utf-8' : 'application/octet-stream';
-      res.writeHead(200, { 'Content-Type': type, 'Cache-Control': 'no-store' });
+      res.writeHead(200, {'Content-Type':type, 'Cache-Control':'no-store'});
       res.end(contents);
     });
     return;
   }
-
-  send(res, 404, { error: 'Not found' });
+  send(res, 404, {error:'Not found'});
 });
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`High-quality live camera relay listening on port ${PORT}`);
-});
+server.listen(PORT, '0.0.0.0', () => console.log(`Smooth live camera relay listening on port ${PORT}`));
